@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Portabyte } from './index';
+import { Portabyte, UploadProcessingError } from './index';
 import { makeFetch } from './test/helpers/fetch';
 
 const PROJECT = '01KZYQV7S4PNY0JV6FHZ6M2GPX';
@@ -647,5 +647,127 @@ describe('cancel', () => {
     });
 
     expect(requests).toHaveLength(2);
+  });
+});
+
+describe('confirming an upload that is still processing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const isConfirm = (r: { method: string; url: string }) =>
+    r.method === 'POST' && r.url.endsWith(`/${asset.id}/uploaded`);
+  const reply = (
+    status: number,
+    body: unknown = asset,
+    headers?: Record<string, string>,
+  ) => ({ match: isConfirm, status, body, headers });
+  const uploadSteps = [
+    {
+      match: (r: { url: string }) => r.url.endsWith('/assets'),
+      status: 201,
+      body: session,
+    },
+    { match: (r: { method: string }) => r.method === 'PUT', status: 201 },
+  ];
+  const input = {
+    file: new Uint8Array([1, 2, 3]),
+    name: 'logo.png',
+    contentType: 'image/png',
+  };
+
+  it('waits per Retry-After until the asset is live', async () => {
+    const { fetchImpl, requests } = makeFetch([
+      reply(202, asset, { 'Retry-After': '7' }),
+      reply(202, asset, { 'Retry-After': 'soon' }),
+      reply(202, asset, { 'Retry-After': '9999' }),
+      reply(200),
+    ]);
+    const result = client(fetchImpl).files.confirm(asset.id);
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(requests).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(result).resolves.toEqual(asset);
+    expect(requests).toHaveLength(4);
+  });
+
+  it('keeps waiting through transient failures once processing started', async () => {
+    const { fetchImpl, requests } = makeFetch([
+      reply(202),
+      reply(503, { code: 'storage_unavailable' }),
+      reply(429, { code: 'rate_limited' }),
+      { match: () => false, status: 0 },
+      reply(200),
+    ]);
+    const result = client(fetchImpl).files.confirm(asset.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(result).resolves.toEqual(asset);
+    expect(requests).toHaveLength(5);
+  });
+
+  it('throws a typed error at the deadline and never removes the asset', async () => {
+    const { fetchImpl, requests } = makeFetch([
+      ...uploadSteps,
+      reply(202),
+      reply(202),
+      reply(202),
+    ]);
+    const result = client(fetchImpl)
+      .files.upload({ ...input, confirm: { timeoutMs: 20_000 } })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const error = await result;
+    expect(error).toBeInstanceOf(UploadProcessingError);
+    expect(error).toMatchObject({
+      assetId: asset.id,
+      code: 'upload_processing',
+      status: 202,
+    });
+    expect(requests).toHaveLength(5);
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('stops at a real error', async () => {
+    const { fetchImpl } = makeFetch([
+      reply(202),
+      reply(404, { code: 'not_found', message: 'Asset not found.' }),
+    ]);
+    const result = client(fetchImpl)
+      .files.confirm(asset.id)
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(result).resolves.toMatchObject({ code: 'not_found' });
+  });
+
+  it('stops waiting when aborted and never removes the asset', async () => {
+    const { fetchImpl, requests } = makeFetch([...uploadSteps, reply(202)]);
+    const controller = new AbortController();
+    const reason = new Error('stopped');
+    const result = client(fetchImpl)
+      .files.upload({ ...input, confirm: { signal: controller.signal } })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort(reason);
+    await expect(result).resolves.toBe(reason);
+    expect(requests).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps an uploaded asset when confirmation fails temporarily', async () => {
+    const { fetchImpl, requests } = makeFetch([
+      ...uploadSteps,
+      reply(503, { code: 'storage_unavailable' }),
+    ]);
+    await expect(client(fetchImpl).files.upload(input)).rejects.toMatchObject({
+      code: 'storage_unavailable',
+    });
+    expect(requests).toHaveLength(3);
   });
 });

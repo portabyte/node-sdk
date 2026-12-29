@@ -66,9 +66,49 @@ await portabyte.files.remove(assetId);
 
 Public files have stable delivery URLs. Private files receive short-lived signed URLs; request a new one when needed. Set `path` during upload to replace the current file at an application-owned path.
 
+## Images
+
+Register an approved origin before transforming its files. Public HTTPS origins use a hostname; private origins use S3-compatible configuration and read-only credentials. The SDK never accepts an arbitrary external URL as an image source.
+
+```js
+const origin = await portabyte.images.createOrigin({
+  kind: 'https',
+  config: { https: { host: 'images.example.com' } },
+  pathPrefix: 'catalog',
+  visibility: 'public',
+});
+
+const image = await portabyte.images.imageURL(
+  { kind: 'origin', originId: origin.id, path: 'catalog/chair.jpg' },
+  { width: 800, format: 'webp', quality: 82 },
+);
+console.log(image.url, image.expiresAt);
+```
+
+`imageURL()` asks Portabyte to authorize the source and returns a five-minute delivery URL. It also works with Portabyte assets. For asynchronous processing, use `createJob()`, then poll `getJob()`; failed jobs can be retried with a new idempotency key. Presets are immutable versions, and daily usage is available through `usage(from, to)`.
+
+```js
+// assetId comes from a Portabyte upload.
+const preset = await portabyte.images.createPreset({
+  name: 'thumbnail',
+  spec: { width: 320, height: 320, fit: 'cover', format: 'webp' },
+});
+const job = await portabyte.images.createJob(
+  {
+    source: { kind: 'asset', assetId },
+    transform: { preset: `${preset.name}@${preset.version}` },
+  },
+  { idempotencyKey: 'thumbnail-' + assetId },
+);
+```
+
+Origin credentials are write-only and are not returned by create or update responses. Keep them and the project API key on your server.
+
 The SDK automatically uses multipart upload for large files. `uploadFile()` reads one part at a time rather than buffering a large file. For a `Blob` or byte array, use `files.upload({ file, name, contentType })`. To recover from an interrupted local file upload, persist the session from `files.create()` and the multipart state, then call `files.resumeFile(session, filePath, { state, onStateChange })`. See the [Node.js SDK guide](https://portabyte.dev/docs/getting-started/node-sdk) for that flow.
 
 For uploads directly from a browser, call `files.prepareBrowserUpload()` and `files.confirm()` on your server. Send only the browser-safe session to the browser; never send the API key. See [Browser uploads](https://portabyte.dev/docs/upload-delivery/browser-uploads).
+
+Very large files can take a few minutes to process after the bytes arrive. `files.confirm()` and the upload helpers wait up to 30 minutes for this. To change that, pass `{ timeoutMs, signal }` as the second argument to `confirm()`, or as `confirm` in the upload options. If the wait runs out, they throw `UploadProcessingError`; the file is safe, so call `files.confirm(error.assetId)` again later.
 
 ## Errors
 

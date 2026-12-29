@@ -20,3 +20,21 @@ export class PortabyteError extends Error {
     this.requestId = requestId;
   }
 }
+
+/**
+ * Thrown when an upload is still being published after the confirmation
+ * deadline. The file is safe: call `files.confirm(assetId)` again later.
+ */
+export class UploadProcessingError extends PortabyteError {
+  readonly assetId: string;
+
+  constructor(assetId: string) {
+    super(
+      `Upload ${assetId} is still processing. Call files.confirm() again to keep waiting.`,
+      202,
+      'upload_processing',
+    );
+    this.name = 'UploadProcessingError';
+    this.assetId = assetId;
+  }
+}

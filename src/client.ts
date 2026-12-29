@@ -4,6 +4,14 @@ export interface RequestOptions {
   method: string;
   path: string;
   body?: unknown;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+export interface ResponseWithMeta<T> {
+  status: number;
+  retryAfter: string | null;
+  body: T;
 }
 
 export const SDK_HEADER_NAME = 'X-Portabyte-SDK';
@@ -30,6 +38,12 @@ export class HttpClient {
   constructor(private readonly options: HttpClientOptions) {}
 
   async request<T>(options: RequestOptions): Promise<T> {
+    return (await this.requestWithMeta<T>(options)).body;
+  }
+
+  async requestWithMeta<T>(
+    options: RequestOptions,
+  ): Promise<ResponseWithMeta<T>> {
     const idempotent = options.method === 'GET';
     return this.run(idempotent, async () => {
       const response = await this.send(this.options.baseUrl + options.path, {
@@ -37,20 +51,25 @@ export class HttpClient {
         headers: {
           Authorization: `Bearer ${this.options.apiKey}`,
           [SDK_HEADER_NAME]: this.options.sdkHeaderValue,
+          ...options.headers,
           ...(options.body !== undefined || options.method !== 'GET'
             ? { 'Content-Type': 'application/json' }
             : {}),
         },
         body:
           options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: options.signal,
       });
       if (!response.ok) {
         throw await responseError(response, idempotent);
       }
-      if (response.status === 204) {
-        return undefined as T;
-      }
-      return (await response.json()) as T;
+      return {
+        status: response.status,
+        retryAfter: response.headers.get('retry-after'),
+        body: (response.status === 204
+          ? undefined
+          : await response.json()) as T,
+      };
     });
   }
 
@@ -118,10 +137,7 @@ export class HttpClient {
       return await this.options.fetchImpl(url, {
         ...init,
         redirect: 'error',
-        signal:
-          this.options.timeoutMs > 0
-            ? AbortSignal.timeout(this.options.timeoutMs)
-            : undefined,
+        signal: this.requestSignal(init.signal ?? undefined),
       });
     } catch (cause) {
       throw new RetryableError(
@@ -133,6 +149,15 @@ export class HttpClient {
         ),
       );
     }
+  }
+
+  private requestSignal(signal?: AbortSignal): AbortSignal | undefined {
+    if (this.options.timeoutMs <= 0) return signal;
+    const timeout = AbortSignal.timeout(this.options.timeoutMs);
+    // AbortSignal.any is missing before Node 18.17.
+    return signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, timeout])
+      : timeout;
   }
 
   private async run<T>(

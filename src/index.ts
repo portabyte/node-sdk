@@ -1,23 +1,55 @@
 import { FilesAPI } from './assets';
 import { HttpClient } from './client';
-import { PortabyteError } from './errors';
+import { PortabyteError, UploadProcessingError } from './errors';
+import { ImagesAPI } from './images';
 import type {
   Asset,
   AssetDeliveryURL,
   AssetVisibility,
   BrowserUploadSession,
+  CanonicalImageTransformSpec,
+  ConfirmOptions,
   CreateSession,
   CreateSessionOptions,
   CreateSessionRequest,
+  DailyImageUsage,
+  ImageCrop,
+  ImageDerivative,
+  ImageHTTPSConfig,
+  ImageJob,
+  ImageJobCreateRequest,
+  ImageJobError,
+  ImageJobList,
+  ImageMetadata,
+  ImageOrigin,
+  ImageOriginConfig,
+  ImageOriginCreateRequest,
+  ImageOriginKind,
+  ImageOriginList,
+  ImageOriginUpdateRequest,
+  ImageOriginValidation,
+  ImagePreset,
+  ImagePresetCreateRequest,
+  ImagePresetList,
+  ImageS3Config,
+  ImageS3Credentials,
+  ImageSource,
+  ImageSourceAsset,
+  ImageSourceOrigin,
+  ImageTransformSpec,
+  ImageURL,
+  ImageVisibility,
   ListAssetsResult,
   MultipartPart,
   MultipartUploadOptions,
   MultipartUploadState,
+  ResumeFileOptions,
   ResumeUploadRequest,
   UploadRequest,
   UploadFileOptions,
 } from './types';
 import type { ListOptions } from './assets';
+import type { ImageJobOptions, ImageListOptions } from './images';
 
 export const VERSION = '0.0.4';
 
@@ -38,6 +70,8 @@ const DEFAULT_BASE_URL = 'https://api.portabyte.dev';
 export class Portabyte {
   /** Preferred API for application file uploads. */
   readonly files: FilesAPI;
+  /** Registered origins, transformed delivery URLs, jobs, presets, and usage. */
+  readonly images: ImagesAPI;
 
   constructor(options: PortabyteOptions) {
     if (
@@ -80,23 +114,56 @@ export class Portabyte {
       sdkHeaderValue: `typescript/${VERSION}`,
     });
     this.files = new FilesAPI(http);
+    this.images = new ImagesAPI(http);
   }
 }
 
-export { FilesAPI, PortabyteError };
+export { FilesAPI, ImagesAPI, PortabyteError, UploadProcessingError };
 export type {
   Asset,
   AssetDeliveryURL,
   AssetVisibility,
   BrowserUploadSession,
+  CanonicalImageTransformSpec,
+  ConfirmOptions,
   CreateSession,
   CreateSessionOptions,
   CreateSessionRequest,
+  DailyImageUsage,
+  ImageCrop,
+  ImageDerivative,
+  ImageHTTPSConfig,
+  ImageJob,
+  ImageJobCreateRequest,
+  ImageJobError,
+  ImageJobList,
+  ImageJobOptions,
+  ImageListOptions,
+  ImageMetadata,
+  ImageOrigin,
+  ImageOriginConfig,
+  ImageOriginCreateRequest,
+  ImageOriginKind,
+  ImageOriginList,
+  ImageOriginUpdateRequest,
+  ImageOriginValidation,
+  ImagePreset,
+  ImagePresetCreateRequest,
+  ImagePresetList,
+  ImageS3Config,
+  ImageS3Credentials,
+  ImageSource,
+  ImageSourceAsset,
+  ImageSourceOrigin,
+  ImageTransformSpec,
+  ImageURL,
+  ImageVisibility,
   ListAssetsResult,
   ListOptions,
   MultipartPart,
   MultipartUploadOptions,
   MultipartUploadState,
+  ResumeFileOptions,
   ResumeUploadRequest,
   UploadRequest,
   UploadFileOptions,

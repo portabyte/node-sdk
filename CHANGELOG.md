@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add image origin management, signed transform URLs, asynchronous jobs, presets, and usage reporting.
+- Wait for very large uploads that are still processing when confirmed. `files.confirm()` and the upload helpers accept a timeout and `AbortSignal`, and throw `UploadProcessingError` if processing outlasts the timeout.
+- Keep the uploaded file when confirmation fails with a temporary error (`429` or `5xx`).
+
 ## 0.0.4 - 2026-10-11
 
 - Export `FilesAPI`, `AssetVisibility`, and `ListOptions` from the package entrypoint.

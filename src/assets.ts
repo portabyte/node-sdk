@@ -2,17 +2,19 @@ import { open } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { HttpClient } from './client';
-import { PortabyteError } from './errors';
+import { PortabyteError, UploadProcessingError } from './errors';
 import type {
   Asset,
   AssetDeliveryURL,
   BrowserUploadSession,
+  ConfirmOptions,
   CreateSession,
   CreateSessionRequest,
   ListAssetsResult,
   MultipartPart,
   MultipartUploadOptions,
   MultipartUploadState,
+  ResumeFileOptions,
   ResumeUploadRequest,
   UploadRequest,
   UploadFileOptions,
@@ -27,6 +29,10 @@ export interface ListOptions {
   cursor?: string;
   limit?: number;
 }
+
+const DEFAULT_CONFIRM_TIMEOUT_MS = 30 * 60_000;
+const DEFAULT_CONFIRM_DELAY_MS = 15_000;
+const MAX_CONFIRM_DELAY_MS = 60_000;
 
 export class FilesAPI {
   constructor(private readonly http: HttpClient) {}
@@ -95,13 +101,41 @@ export class FilesAPI {
 
   /**
    * Confirms a completed direct upload and returns its live asset record.
-   * Call this from your trusted server, never from a browser.
+   * Call this from your trusted server, never from a browser. Very large
+   * uploads are processed in the background, so this waits until they are live
+   * and throws {@link UploadProcessingError} if that outlasts the timeout.
    */
-  async confirm(assetID: string): Promise<Asset> {
-    return this.http.request<Asset>({
-      method: 'POST',
-      path: this.path(`assets/${encodeURIComponent(assetID)}/uploaded`),
-    });
+  async confirm(assetID: string, options: ConfirmOptions = {}): Promise<Asset> {
+    const { signal, timeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS } = options;
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new PortabyteError(
+        'Confirm timeoutMs must be a non-negative number.',
+        0,
+        'invalid_argument',
+      );
+    }
+    const deadline = performance.now() + timeoutMs;
+    let processing = false;
+    for (;;) {
+      signal?.throwIfAborted();
+      let delay = DEFAULT_CONFIRM_DELAY_MS;
+      try {
+        const response = await this.http.requestWithMeta<Asset>({
+          method: 'POST',
+          path: this.path(`assets/${encodeURIComponent(assetID)}/uploaded`),
+          signal,
+        });
+        if (response.status !== 202) return response.body;
+        processing = true;
+        delay = confirmDelayMs(response.retryAfter);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!processing || !isTransient(error)) throw error;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new UploadProcessingError(assetID);
+      await wait(Math.min(delay, remaining), signal);
+    }
   }
 
   /** Uploads a File, Blob, or bytes end to end. */
@@ -124,7 +158,7 @@ export class FilesAPI {
       described.contentType,
       multipart,
     );
-    return this.confirmNewUpload(session.id);
+    return this.confirmNewUpload(session.id, request.confirm);
   }
 
   /** Uploads a local path; multipart files are read one part at a time. */
@@ -160,7 +194,7 @@ export class FilesAPI {
         options.contentType,
         options.multipart,
       );
-      return await this.confirmNewUpload(session.id);
+      return await this.confirmNewUpload(session.id, options.confirm);
     } finally {
       await handle.close();
     }
@@ -193,14 +227,14 @@ export class FilesAPI {
       contentType,
       request,
     );
-    return this.confirm(session.id);
+    return this.confirm(session.id, request.confirm);
   }
 
   /** Continue a saved upload session using the same local path. */
   async resumeFile(
     session: CreateSession,
     filePath: string,
-    options: MultipartUploadOptions = {},
+    options: ResumeFileOptions = {},
   ): Promise<Asset> {
     const handle = await open(filePath, 'r');
     try {
@@ -218,7 +252,7 @@ export class FilesAPI {
         session.contentType,
         options,
       );
-      return await this.confirm(session.id);
+      return await this.confirm(session.id, options.confirm);
     } finally {
       await handle.close();
     }
@@ -286,11 +320,18 @@ export class FilesAPI {
     return `/v1/${suffix}`;
   }
 
-  private async confirmNewUpload(assetID: string): Promise<Asset> {
+  private async confirmNewUpload(
+    assetID: string,
+    options?: ConfirmOptions,
+  ): Promise<Asset> {
     try {
-      return await this.confirm(assetID);
+      return await this.confirm(assetID, options);
     } catch (error) {
-      if (error instanceof PortabyteError && error.status !== 0) {
+      if (
+        error instanceof PortabyteError &&
+        error.status >= 400 &&
+        !isTransient(error)
+      ) {
         await this.remove(assetID).catch(() => undefined);
       }
       throw error;
@@ -444,6 +485,36 @@ export class FilesAPI {
       true,
     );
   }
+}
+
+function confirmDelayMs(retryAfter: string | null): number {
+  const seconds = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) : 0;
+  return seconds > 0
+    ? Math.min(seconds * 1000, MAX_CONFIRM_DELAY_MS)
+    : DEFAULT_CONFIRM_DELAY_MS;
+}
+
+function isTransient(error: unknown): boolean {
+  return (
+    !(error instanceof PortabyteError) ||
+    error.code === 'network_error' ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function byteSource(body: Blob | Uint8Array): ByteSource {
